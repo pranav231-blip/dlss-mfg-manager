@@ -288,12 +288,29 @@ function InstallOptiScaler(payload)
     local cfg = load_config()
     local entry = ensure_game_entry(cfg, game_key, args.title, args.isNonSteam)
     local install_dir = get_cached_or_resolve_install_dir(game_key, args.shortcutStartDir, args.shortcutExe)
-    local ok, err = upscaler.install_optiscaler(get_plugin_dir(), cfg, game_key, entry, install_dir)
+    local ok, err = upscaler.install_optiscaler(get_plugin_dir(), cfg, game_key, entry, install_dir, args.versionId)
     save_config(cfg)
     if not ok then
         return json.encode({ ok = false, error = err or "Failed to install OptiScaler" })
     end
     return json.encode(upscaler.get_game_status(get_plugin_dir(), cfg, game_key, entry, install_dir, false))
+end
+
+function InstallUpscaler(payload)
+    return InstallOptiScaler(payload)
+end
+
+function GetUpscalerReleases(payload)
+    local args = decode_args(payload)
+    local cfg = load_config()
+    local res = upscaler.refresh_github_releases(get_plugin_dir(), cfg, args.fetchReleases ~= false)
+    return json.encode({
+        ok = true,
+        versions = res.versions or {},
+        optiscaler = res.optiscaler,
+        mfg = res.mfg,
+        errors = res.errors or {},
+    })
 end
 
 function RemoveOptiScaler(payload)

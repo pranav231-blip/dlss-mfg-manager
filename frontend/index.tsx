@@ -267,8 +267,8 @@ const PlayBarUpscalerButtons: React.FC<{
                 className={`dmm-bar-btn ${optOn ? 'dmm-bar-btn--active' : 'dmm-bar-btn--idle'}`}
                 title={
                     optOn
-                        ? `DLSS 5 Active · OptiScaler ${upscalerState?.status?.optiscalerDisplayVersion || upscalerState?.status?.optiscalerVersion || ''} (${upscalerState?.status?.activeDllName || 'dxgi.dll'})\nClick to configure or remove`
-                        : 'DLSS 5 (OptiScaler Nightly): Not installed — click to install or configure'
+                        ? `DLSS 5 Active · ${upscalerState?.status?.optiscalerDisplayVersion || upscalerState?.status?.optiscalerVersion || 'Installed'} (${upscalerState?.status?.activeDllName || 'dxgi.dll'})\nClick to configure, switch build, or remove`
+                        : 'DLSS 5 (OptiScaler): Not installed — click to install or configure'
                 }
                 aria-label="Open DLSS 5 Manager"
                 onClick={(ev) => {

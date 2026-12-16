@@ -15,12 +15,61 @@ import {
     InstallModeOption,
     launchSteamUri,
     openUrlInChrome,
+    OptiScalerVersionProfile,
     removeOptiScaler,
     UpscalerGameState,
 } from './types';
 import { useUpscalerController } from './useUpscalerController';
 
 const OPTISCALER_NIGHTLY_RELEASES_URL = 'https://github.com/optiscaler/OptiScaler-nightly/releases';
+
+const FALLBACK_VERSIONS: OptiScalerVersionProfile[] = [
+    {
+        id: '47e134cb-20260913',
+        label: 'OptiScaler v10.0.0-dev (47e134cb) · Build 20260913_161523 (Recommended)',
+        shortLabel: 'OptiScaler v10.0.0-dev (47e134cb) · 20260913_161523',
+        description: 'Classic 2-Column UI · Neural Rendering · RTX 40 MFG unlock (2X-6X)',
+        tag: 'nightly-20260913',
+        commitHash: '47e134cb',
+        buildTimestamp: '20260913_161523',
+        repo: 'optiscaler/OptiScaler-nightly',
+        assetName: 'OptiScaler_v10.0.0-pre1_20260913.7z',
+        htmlUrl: 'https://github.com/optiscaler/OptiScaler-nightly/releases/tag/nightly-20260913',
+        cached: false,
+        cacheSource: 'github',
+        recommended: true,
+    },
+    {
+        id: 'nightly-latest',
+        label: 'Latest Nightly (v10.0.0-dev · Tabbed UI)',
+        shortLabel: 'OptiScaler v10.0.0-dev (Latest Nightly)',
+        description: 'OptiScaler-nightly · Latest Build (20261212+ Tabbed UI)',
+        tag: 'nightly-latest',
+        commitHash: 'latest',
+        buildTimestamp: '20261212+',
+        repo: 'optiscaler/OptiScaler-nightly',
+        assetName: '',
+        htmlUrl: OPTISCALER_NIGHTLY_RELEASES_URL,
+        cached: false,
+        cacheSource: 'github',
+        recommended: false,
+    },
+    {
+        id: 'v0.9.5-final',
+        label: 'v0.9.5-final (Stable)',
+        shortLabel: 'OptiScaler v0.9.5-final (Stable)',
+        description: 'OptiScaler v0.9.5-final (Stable Maintenance Release)',
+        tag: 'v0.9.5',
+        commitHash: 'v0.9.5',
+        buildTimestamp: '20261116',
+        repo: 'optiscaler/OptiScaler',
+        assetName: 'Optiscaler_0.9.5-final.20261116.7z',
+        htmlUrl: 'https://github.com/optiscaler/OptiScaler/releases/tag/v0.9.5',
+        cached: false,
+        cacheSource: 'github',
+        recommended: false,
+    },
+];
 
 const INSTALL_MODES: Array<{ value: InstallModeOption; label: string }> = [
     { value: 'optiscaler', label: 'OptiScaler' },
@@ -102,17 +151,21 @@ export const Dlss5Modal: React.FC<DedicatedUpscalerModalProps> = ({
         }
     }, [state?.status.activeDllName, state?.settings.dllName]);
 
-    const handleInstall = async () => {
+    const versions = state?.versions && state.versions.length > 0 ? state.versions : FALLBACK_VERSIONS;
+    const selectedVersionId = state?.settings?.selectedVersion || '47e134cb-20260913';
+    const selectedProfile = versions.find((v) => v.id === selectedVersionId) ?? versions[0];
+
+    const handleInstall = async (targetVersionId = selectedVersionId) => {
         setBusyAction('install_opti');
         setErrorMsg(null);
         setInfoMsg(null);
         try {
-            const res = await installOptiScaler(game);
+            const res = await installOptiScaler(game, targetVersionId);
             if (res.ok) {
                 setState(res);
                 onUpdated(res);
                 setInfoMsg(
-                    `Installed OptiScaler ${res.status.optiscalerDisplayVersion || res.status.optiscalerVersion || 'v0.10.0-dev'} (${res.status.activeDllName}) into ${res.targetDir}`,
+                    `Installed ${res.status.optiscalerDisplayVersion || res.status.optiscalerVersion} (${res.status.activeDllName}) into ${res.targetDir}`,
                 );
             } else {
                 setErrorMsg(res.error ?? 'Failed to install OptiScaler.');
@@ -152,7 +205,7 @@ export const Dlss5Modal: React.FC<DedicatedUpscalerModalProps> = ({
     };
 
     const handleOpenRepo = async () => {
-        const url = state?.releases?.optiscaler?.htmlUrl || OPTISCALER_NIGHTLY_RELEASES_URL;
+        const url = selectedProfile?.htmlUrl || state?.releases?.optiscaler?.htmlUrl || OPTISCALER_NIGHTLY_RELEASES_URL;
         const res = await openUrlInChrome(url);
         if (!res.ok) {
             setErrorMsg(res.error ?? 'Failed to open link in Google Chrome.');
@@ -164,10 +217,24 @@ export const Dlss5Modal: React.FC<DedicatedUpscalerModalProps> = ({
     const isBusy = busyAction !== null;
     const activeApiLabel = cfg?.api === 'vulkan' ? 'Vulkan' : 'DirectX 12';
     const activeDll = st?.activeDllName || cfg?.dllName || 'dxgi.dll';
-    const nightlyBadgeText = st?.optiscalerLatestDisplay || 'v0.10.0-dev';
-    const nightlyTagTitle = st?.optiscalerLatestTag
-        ? `Nightly tag: ${st.optiscalerLatestTag}`
-        : 'OptiScaler Nightly (v0.10.0-dev)';
+
+    const installedLabel = st?.optiscalerInstalled
+        ? st.optiscalerDisplayVersion ||
+          (st.optiscalerCommitHash
+              ? `OptiScaler v10.0.0-dev (${st.optiscalerCommitHash})${st.optiscalerBuildTimestamp ? ` · ${st.optiscalerBuildTimestamp}` : ''}`
+              : st.optiscalerVersion || 'OptiScaler')
+        : '';
+
+    const versionMismatch =
+        Boolean(st?.optiscalerInstalled) &&
+        Boolean(selectedProfile) &&
+        st?.optiscalerVersionId !== selectedProfile.id;
+
+    const commitTagBadge = selectedProfile
+        ? selectedProfile.commitHash && selectedProfile.buildTimestamp
+            ? `${selectedProfile.commitHash} · ${selectedProfile.buildTimestamp}`
+            : selectedProfile.tag || selectedProfile.id
+        : '47e134cb · 20260913_161523';
 
     return createPortal(
         <div
@@ -198,7 +265,7 @@ export const Dlss5Modal: React.FC<DedicatedUpscalerModalProps> = ({
                                 className="dmm-icon-pill-btn"
                                 disabled={isBusy}
                                 onClick={() => void loadStatus(true)}
-                                title="Check OptiScaler Nightly releases on GitHub"
+                                title="Refresh OptiScaler releases from GitHub"
                                 aria-label="Refresh nightly releases"
                             >
                                 <RefreshIcon spinning={busyAction === 'fetch'} size={14} />
@@ -210,7 +277,7 @@ export const Dlss5Modal: React.FC<DedicatedUpscalerModalProps> = ({
                             type="button"
                             className="dmm-repo-pill-btn"
                             onClick={() => void handleOpenRepo()}
-                            title="Open OptiScaler-nightly releases in Google Chrome"
+                            title="Open OptiScaler release page in Google Chrome"
                         >
                             <span>Repo</span>
                             <ExternalLinkIcon size={11} />
@@ -223,7 +290,7 @@ export const Dlss5Modal: React.FC<DedicatedUpscalerModalProps> = ({
                     {errorMsg && <div className="dmm-error-banner">{errorMsg}</div>}
                     {infoMsg && <div className="dmm-info-banner">{infoMsg}</div>}
 
-                    {/* Game Executable + Nightly Release Card */}
+                    {/* Game Executable Card */}
                     <div className="dmm-card">
                         <div className="dmm-exe-row">
                             <div className="dmm-exe-meta">
@@ -261,20 +328,47 @@ export const Dlss5Modal: React.FC<DedicatedUpscalerModalProps> = ({
                                 </div>
                             )}
                         </div>
+                    </div>
 
-                        <div className="dmm-divider" />
-
-                        <div className="dmm-nightly-row">
-                            <div className="dmm-nightly-left">
-                                <span className="dmm-card-label">OPTISCALER NIGHTLY</span>
-                                <span className="dmm-nightly-sub">
-                                    {cfg?.optiscalerRepo || 'optiscaler/OptiScaler-nightly'}
-                                    {st?.optiscalerLatestTag ? ` · ${st.optiscalerLatestTag}` : ''}
+                    {/* Interactive OPTISCALER VERSION Selector Card */}
+                    <div className="dmm-card">
+                        <div className="dmm-card-head">
+                            <span className="dmm-card-label">OPTISCALER VERSION</span>
+                            <div className="dmm-version-badges">
+                                <span className={selectedProfile?.cached ? 'dmm-badge-cached' : 'dmm-badge-download'}>
+                                    {selectedProfile?.cached ? 'Cached' : 'GitHub Download'}
+                                </span>
+                                <span className="dmm-badge-commit" title={selectedProfile?.assetName || ''}>
+                                    {commitTagBadge}
                                 </span>
                             </div>
-                            <span className="dmm-nightly-badge" title={nightlyTagTitle}>
-                                {nightlyBadgeText}
-                            </span>
+                        </div>
+
+                        <div className="dmm-version-wrap">
+                            <select
+                                className="dmm-select"
+                                style={{ width: '100%' }}
+                                value={selectedProfile?.id || selectedVersionId}
+                                disabled={isBusy}
+                                onChange={(ev) => {
+                                    const nextId = ev.target.value;
+                                    const picked = versions.find((v) => v.id === nextId);
+                                    void applyPatch(
+                                        { selectedVersion: nextId },
+                                        picked ? `Selected ${picked.shortLabel}` : 'Updated OptiScaler build profile.',
+                                    );
+                                }}
+                            >
+                                {versions.map((ver) => (
+                                    <option key={ver.id} value={ver.id}>
+                                        {ver.label}
+                                    </option>
+                                ))}
+                            </select>
+
+                            {selectedProfile?.description && (
+                                <div className="dmm-caption">{selectedProfile.description}</div>
+                            )}
                         </div>
                     </div>
 
@@ -505,7 +599,7 @@ export const Dlss5Modal: React.FC<DedicatedUpscalerModalProps> = ({
                         <div className="dmm-status-row">
                             <span className={st?.optiscalerInstalled ? 'dmm-status-text--ok' : 'dmm-status-text--idle'}>
                                 {st?.optiscalerInstalled
-                                    ? `${activeApiLabel} + OptiScaler installed`
+                                    ? `Installed: ${installedLabel} as ${activeDll}`
                                     : `${activeApiLabel} · OptiScaler not installed`}
                             </span>
                             <button
@@ -520,18 +614,14 @@ export const Dlss5Modal: React.FC<DedicatedUpscalerModalProps> = ({
                         {showDetails && (
                             <div className="dmm-details-drawer">
                                 <div>Target Dir: {state?.targetDir || state?.installDir || 'Unavailable'}</div>
+                                <div>Installed Build: {st?.optiscalerInstalled ? installedLabel : 'Not installed'}</div>
+                                <div>Version ID: {st?.optiscalerVersionId || (st?.optiscalerInstalled ? 'External' : 'None')}</div>
                                 <div>
-                                    Installed Version: {st?.optiscalerInstalled ? (st.optiscalerDisplayVersion || st.optiscalerVersion || 'Unknown') : 'Not installed'}
-                                    {st?.optiscalerVersion && st.optiscalerVersion !== st.optiscalerDisplayVersion
-                                        ? ` (${st.optiscalerVersion})`
-                                        : ''}
+                                    Commit / Build: {st?.optiscalerCommitHash || '—'}
+                                    {st?.optiscalerBuildTimestamp ? ` · ${st.optiscalerBuildTimestamp}` : ''}
                                 </div>
                                 <div>Active Proxy DLL: {activeDll}</div>
                                 <div>Tracked Files: {st?.optiscalerFileCount ?? 0}</div>
-                                <div>
-                                    Latest Nightly: {nightlyBadgeText}
-                                    {st?.optiscalerLatestTag ? ` (${st.optiscalerLatestTag})` : ''}
-                                </div>
                             </div>
                         )}
                     </div>
@@ -571,14 +661,15 @@ export const Dlss5Modal: React.FC<DedicatedUpscalerModalProps> = ({
                     </div>
 
                     <div className="dmm-footer-right">
-                        {st?.optiscalerInstalled && st.optiscalerUpdateAvailable && (
+                        {st?.optiscalerInstalled && versionMismatch && (
                             <button
                                 type="button"
                                 className="dmm-btn dmm-btn--emerald"
                                 disabled={isBusy || !state?.targetDir}
-                                onClick={() => void handleInstall()}
+                                onClick={() => void handleInstall(selectedVersionId)}
+                                title={`Switch to ${selectedProfile?.shortLabel || selectedVersionId}`}
                             >
-                                {busyAction === 'install_opti' ? 'Updating…' : `Update (${nightlyBadgeText})`}
+                                {busyAction === 'install_opti' ? 'Switching…' : 'Switch Build'}
                             </button>
                         )}
                         {st?.optiscalerInstalled ? (
@@ -595,7 +686,7 @@ export const Dlss5Modal: React.FC<DedicatedUpscalerModalProps> = ({
                                 type="button"
                                 className="dmm-btn dmm-btn--install"
                                 disabled={isBusy || !state?.targetDir}
-                                onClick={() => void handleInstall()}
+                                onClick={() => void handleInstall(selectedVersionId)}
                             >
                                 {busyAction === 'install_opti' ? 'Installing…' : 'Install'}
                             </button>

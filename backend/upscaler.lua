@@ -9,6 +9,7 @@ local M = {}
 local DEFAULT_OPTISCALER_REPO = "optiscaler/OptiScaler-nightly"
 local FALLBACK_OPTISCALER_REPO = "optiscaler/OptiScaler"
 local DEFAULT_MFG_REPO = "dashdogy/MFG-Unlocker"
+local DEFAULT_OPTISCALER_VERSION_ID = "47e134cb-20260913"
 
 local SHORTCUT_MAP = {
     ["0x08"] = "Backspace",
@@ -75,6 +76,15 @@ local function normalize_install_mode(mode)
     return "optiscaler"
 end
 
+local function sanitize_version_id(vid)
+    local clean = utils.trim(tostring(vid or ""))
+    if clean == "" then
+        return DEFAULT_OPTISCALER_VERSION_ID
+    end
+    clean = clean:gsub("[^A-Za-z0-9_.%-]", "_")
+    return clean ~= "" and clean or DEFAULT_OPTISCALER_VERSION_ID
+end
+
 function M.ensure_upscaler_defaults(cfg)
     if type(cfg.upscaler) ~= "table" then
         cfg.upscaler = {}
@@ -90,6 +100,7 @@ function M.ensure_game_upscaler_entry(entry)
     end
     local u = entry.upscaler
     u.selectedExe = type(u.selectedExe) == "string" and u.selectedExe or ""
+    u.selectedVersion = sanitize_version_id(u.selectedVersion)
     u.installMode = normalize_install_mode(u.installMode)
     u.api = (tostring(u.api or "dx12"):lower() == "vulkan") and "vulkan" or "dx12"
     u.model = (tostring(u.model or "new"):lower() == "old") and "old" or "new"
@@ -108,8 +119,20 @@ local function get_cache_root(plugin_dir)
     return fs.join(plugin_dir, "data", "upscaler_cache")
 end
 
+local function get_optiscaler_cache_root(plugin_dir)
+    return fs.join(plugin_dir, "data", "optiscaler-cache")
+end
+
+local function get_optiscaler_version_cache_dir(plugin_dir, version_id)
+    return fs.join(get_optiscaler_cache_root(plugin_dir), sanitize_version_id(version_id))
+end
+
 local function get_releases_meta_path(plugin_dir)
     return fs.join(get_cache_root(plugin_dir), "releases.json")
+end
+
+local function get_installed_state_path(plugin_dir)
+    return fs.join(plugin_dir, "data", "installed-state.json")
 end
 
 local function get_mfg_state_path(plugin_dir)
@@ -171,6 +194,18 @@ local function save_json_file(path, tbl)
         return false, "Failed to encode JSON"
     end
     return write_text_file(path, encoded)
+end
+
+local function load_installed_state(plugin_dir)
+    local st = load_json_file(get_installed_state_path(plugin_dir), {})
+    if type(st.games) ~= "table" then
+        st.games = {}
+    end
+    return st
+end
+
+local function save_installed_state(plugin_dir, st)
+    return save_json_file(get_installed_state_path(plugin_dir), st)
 end
 
 local function load_mfg_state(plugin_dir)
@@ -259,131 +294,6 @@ local function pick_best_release_asset(assets)
     return best
 end
 
-local function derive_optiscaler_display_tag(repo_slug, tag, asset_name)
-    local repo_low = tostring(repo_slug or ""):lower()
-    local tag_str = tostring(tag or "")
-    local tag_low = tag_str:lower()
-    local asset_low = tostring(asset_name or ""):lower()
-    if repo_low:find("nightly", 1, true)
-        or tag_low:match("^nightly")
-        or asset_low:find("v10.0.0", 1, true)
-        or asset_low:find("0.10.0", 1, true)
-    then
-        return "v0.10.0-dev"
-    end
-    return tag_str
-end
-
-local function fetch_single_repo_release(plugin_dir, repo_slug)
-    local tmp_dir = fs.join(plugin_dir, "data", "tmp")
-    local curl_exe = get_curl_exe()
-
-    local function query_url(url)
-        local cmd = string.format(
-            '%s -fsSL --connect-timeout 10 --max-time 25 -H "User-Agent: DLSSMFGManager" -H "Accept: application/vnd.github+json" %s',
-            quote_arg(curl_exe),
-            quote_arg(url)
-        )
-        local code, out, err = win32.run_hidden_capture(curl_exe, cmd, tmp_dir, 30000)
-        if code ~= 0 or type(out) ~= "string" or out == "" then
-            return nil, (err ~= "" and err or ("GitHub request failed (exit " .. tostring(code) .. ")"))
-        end
-        local ok_dec, decoded = pcall(json.decode, out)
-        if not ok_dec or type(decoded) ~= "table" then
-            return nil, "Invalid JSON from GitHub API"
-        end
-        return decoded, nil
-    end
-
-    local is_nightly = repo_slug:lower():find("nightly", 1, true) ~= nil
-    local rel = nil
-    local asset = nil
-    local err = nil
-
-    if is_nightly then
-        local list, list_err = query_url("https://api.github.com/repos/" .. repo_slug .. "/releases?per_page=5")
-        if type(list) == "table" then
-            for _, item in ipairs(list) do
-                if type(item) == "table" and item.draft ~= true then
-                    local cand_asset = pick_best_release_asset(item.assets)
-                    if cand_asset then
-                        rel = item
-                        asset = cand_asset
-                        break
-                    end
-                end
-            end
-        end
-        err = list_err
-    else
-        local latest, lerr = query_url("https://api.github.com/repos/" .. repo_slug .. "/releases/latest")
-        if latest and type(latest.assets) == "table" then
-            local cand_asset = pick_best_release_asset(latest.assets)
-            if cand_asset then
-                rel = latest
-                asset = cand_asset
-            end
-        end
-        if not rel then
-            local list, list_err = query_url("https://api.github.com/repos/" .. repo_slug .. "/releases?per_page=5")
-            if type(list) == "table" then
-                for _, item in ipairs(list) do
-                    if type(item) == "table" and item.draft ~= true then
-                        local cand_asset = pick_best_release_asset(item.assets)
-                        if cand_asset then
-                            rel = item
-                            asset = cand_asset
-                            break
-                        end
-                    end
-                end
-            end
-            err = lerr or list_err
-        end
-    end
-
-    if not rel or not asset then
-        return nil, err or ("No .7z or .zip release asset found in " .. repo_slug)
-    end
-
-    local tag = tostring(rel.tag_name or rel.name or "latest")
-    return {
-        repo = repo_slug,
-        tag = tag,
-        displayTag = derive_optiscaler_display_tag(repo_slug, tag, asset.name),
-        publishedAt = tostring(rel.published_at or ""),
-        htmlUrl = tostring(rel.html_url or ""),
-        assetName = asset.name,
-        assetUrl = asset.url,
-        assetSize = asset.size,
-        fetchedAt = os.date("!%Y-%m-%dT%H:%M:%SZ"),
-    }, nil
-end
-
-local function fetch_github_release(plugin_dir, tool_key, repo_slug)
-    local rel, err = fetch_single_repo_release(plugin_dir, repo_slug)
-    if rel then
-        return rel, nil
-    end
-
-    if tool_key == "optiscaler" and repo_slug:lower() ~= FALLBACK_OPTISCALER_REPO:lower() then
-        logger:warn("[DLSS & MFG Manager] Primary OptiScaler repo failed (" .. tostring(err) .. "), trying fallback " .. FALLBACK_OPTISCALER_REPO)
-        local fb_rel, fb_err = fetch_single_repo_release(plugin_dir, FALLBACK_OPTISCALER_REPO)
-        if fb_rel then
-            fb_rel.usedFallback = true
-            return fb_rel, nil
-        end
-        return nil, err or fb_err
-    end
-
-    return nil, err
-end
-
-local function sanitize_tag_folder(tag)
-    local s = tostring(tag or "latest"):gsub("[^A-Za-z0-9_.%-]", "_")
-    return s ~= "" and s or "latest"
-end
-
 local function find_file_recursive(root_dir, target_lower, depth)
     depth = depth or 0
     if depth > 4 or not fs.is_directory(root_dir) then
@@ -459,6 +369,403 @@ local function extract_archive(plugin_dir, dl_path, extract_dir, asset_name)
     return false, err or ("Archive extraction failed (exit " .. tostring(code) .. ")")
 end
 
+local external_dll_meta_cache = {}
+
+local function inspect_optiscaler_binary_metadata(dll_path)
+    if type(dll_path) ~= "string" or dll_path == "" or not fs.exists(dll_path) then
+        return nil
+    end
+    local ok_sz, sz = pcall(fs.file_size, dll_path)
+    local cache_key = dll_path:lower() .. "|" .. tostring(ok_sz and sz or 0)
+    if external_dll_meta_cache[cache_key] ~= nil then
+        return external_dll_meta_cache[cache_key] or nil
+    end
+    local f = io.open(dll_path, "rb")
+    if not f then
+        return nil
+    end
+    local raw = f:read("*a")
+    f:close()
+    if type(raw) ~= "string" or raw == "" then
+        external_dll_meta_cache[cache_key] = false
+        return nil
+    end
+
+    local ver, commit, ts = raw:match("OptiScaler%s+(v[%d%.]+[%w%-]*)%s*%(([0-9a-fA-F]+)%)%s*%((%d+_%d+)%)")
+    if ver and commit and ts then
+        local res = {
+            version = ver,
+            commitHash = commit:lower(),
+            buildTimestamp = ts,
+            displayVersion = string.format("OptiScaler %s (%s) · %s", ver, commit:lower(), ts),
+        }
+        external_dll_meta_cache[cache_key] = res
+        return res
+    end
+
+    local ver2, commit2 = raw:match("OptiScaler%s+(v[%d%.]+[%w%-]*)%s*%(([0-9a-fA-F]+)%)")
+    if ver2 and commit2 then
+        local res = {
+            version = ver2,
+            commitHash = commit2:lower(),
+            buildTimestamp = "",
+            displayVersion = string.format("OptiScaler %s (%s)", ver2, commit2:lower()),
+        }
+        external_dll_meta_cache[cache_key] = res
+        return res
+    end
+
+    external_dll_meta_cache[cache_key] = false
+    return nil
+end
+
+local function find_local_dlss5manager_47e134cb_source()
+    local local_app = utils.getenv("LOCALAPPDATA") or ""
+    if local_app == "" then
+        return nil
+    end
+    local candidates = {
+        fs.join(local_app, "Programs", "DLSS 5 MANAGER", "mod files", "if Optiscaler RTX40"),
+        fs.join(local_app, "DLSS5Manager", "mod files", "if Optiscaler RTX40"),
+        fs.join(local_app, "DLSS5Manager", "OptiScaler-20260913"),
+        fs.join(local_app, "DLSS5Manager", "47e134cb-20260913"),
+        fs.join(local_app, "DLSS5Manager", "FactoryModFiles"),
+    }
+    for _, dir in ipairs(candidates) do
+        if fs.is_directory(dir) then
+            local dll = fs.join(dir, "OptiScaler.dll")
+            if fs.exists(dll) then
+                return dir, dll
+            end
+            local rec = find_file_recursive(dir, "optiscaler.dll", 0)
+            if rec then
+                return fs.parent_path(rec), rec
+            end
+        end
+    end
+    return nil
+end
+
+local function copy_plain_tree(src_dir, dst_dir, skip_docs)
+    fs.create_directories(dst_dir)
+    local entries = fs.list(src_dir) or {}
+    for _, e in ipairs(entries) do
+        local name = tostring(e.name or "")
+        local lower = name:lower()
+        if e.is_directory then
+            local should_skip = (lower == "setup") or (lower:match("^old") ~= nil)
+            if skip_docs and (lower == "docs" or lower == "images" or lower == "tests" or lower == ".git") then
+                should_skip = true
+            end
+            if not should_skip then
+                copy_plain_tree(e.path, fs.join(dst_dir, name), skip_docs)
+            end
+        else
+            local is_script = lower:match("%.bat$") or lower:match("%.cmd$") or lower:match("%.sh$")
+            if not is_script then
+                pcall(fs.copy, e.path, fs.join(dst_dir, name))
+            end
+        end
+    end
+end
+
+local function query_github_json(plugin_dir, url)
+    local tmp_dir = fs.join(plugin_dir, "data", "tmp")
+    local curl_exe = get_curl_exe()
+    local cmd = string.format(
+        '%s -fsSL --connect-timeout 10 --max-time 30 -H "User-Agent: DLSSMFGManager" -H "Accept: application/vnd.github+json" %s',
+        quote_arg(curl_exe),
+        quote_arg(url)
+    )
+    local code, out, err = win32.run_hidden_capture(curl_exe, cmd, tmp_dir, 35000)
+    if code ~= 0 or type(out) ~= "string" or out == "" then
+        return nil, (err ~= "" and err or ("GitHub request failed (exit " .. tostring(code) .. ")"))
+    end
+    local ok_dec, decoded = pcall(json.decode, out)
+    if not ok_dec or type(decoded) ~= "table" then
+        return nil, "Invalid JSON from GitHub API"
+    end
+    return decoded, nil
+end
+
+local function parse_commit_from_asset_name(asset_name)
+    local c = tostring(asset_name or ""):match("_[0-9]+_([0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F]+)%.")
+    return c and c:lower() or ""
+end
+
+local function parse_date_from_tag_or_asset(tag, asset_name)
+    local d = tostring(tag or ""):match("nightly%-(%d%d%d%d%d%d%d%d)")
+    if d then return d end
+    return tostring(asset_name or ""):match("_(%d%d%d%d%d%d%d%d)") or ""
+end
+
+local function build_release_record_from_github(rel, repo_slug)
+    local asset = pick_best_release_asset(rel.assets)
+    if not asset then
+        return nil
+    end
+    local tag = tostring(rel.tag_name or rel.name or "latest")
+    return {
+        repo = repo_slug,
+        tag = tag,
+        publishedAt = tostring(rel.published_at or ""),
+        htmlUrl = tostring(rel.html_url or ""),
+        assetName = asset.name,
+        assetUrl = asset.url,
+        assetSize = asset.size,
+        commitHash = parse_commit_from_asset_name(asset.name),
+        buildDate = parse_date_from_tag_or_asset(tag, asset.name),
+        fetchedAt = os.date("!%Y-%m-%dT%H:%M:%SZ"),
+    }
+end
+
+local function fetch_optiscaler_catalog(plugin_dir)
+    local catalog = {
+        nightlyLatest = nil,
+        nightly20260913 = nil,
+        nightlyRecent = {},
+        stable095 = nil,
+        errors = {},
+    }
+
+    local list, list_err = query_github_json(
+        plugin_dir,
+        "https://api.github.com/repos/" .. DEFAULT_OPTISCALER_REPO .. "/releases?per_page=100"
+    )
+    if type(list) == "table" then
+        local seen_tags = {}
+        for _, item in ipairs(list) do
+            if type(item) == "table" and item.draft ~= true then
+                local rec = build_release_record_from_github(item, DEFAULT_OPTISCALER_REPO)
+                if rec then
+                    if not catalog.nightlyLatest then
+                        catalog.nightlyLatest = rec
+                    end
+                    local tag_low = rec.tag:lower()
+                    local name_low = tostring(item.name or ""):lower()
+                    local asset_low = rec.assetName:lower()
+                    if not catalog.nightly20260913
+                        and (tag_low:find("20260913", 1, true)
+                            or name_low:find("20260913", 1, true)
+                            or asset_low:find("20260913", 1, true)
+                            or asset_low:find("47e134cb", 1, true))
+                    then
+                        catalog.nightly20260913 = rec
+                    end
+                    if #catalog.nightlyRecent < 8 and not seen_tags[tag_low] then
+                        seen_tags[tag_low] = true
+                        catalog.nightlyRecent[#catalog.nightlyRecent + 1] = rec
+                    end
+                end
+            end
+        end
+    elseif list_err then
+        catalog.errors.optiscaler = list_err
+    end
+
+    if not catalog.nightly20260913 then
+        local tag_rel = query_github_json(
+            plugin_dir,
+            "https://api.github.com/repos/" .. DEFAULT_OPTISCALER_REPO .. "/releases/tags/nightly-20260913"
+        )
+        if type(tag_rel) == "table" and type(tag_rel.assets) == "table" then
+            catalog.nightly20260913 = build_release_record_from_github(tag_rel, DEFAULT_OPTISCALER_REPO)
+        end
+    end
+
+    local stable_rel, stable_err = query_github_json(
+        plugin_dir,
+        "https://api.github.com/repos/" .. FALLBACK_OPTISCALER_REPO .. "/releases/latest"
+    )
+    if type(stable_rel) == "table" and type(stable_rel.assets) == "table" then
+        catalog.stable095 = build_release_record_from_github(stable_rel, FALLBACK_OPTISCALER_REPO)
+    elseif stable_err and not catalog.errors.optiscaler then
+        catalog.errors.optiscalerStable = stable_err
+    end
+
+    return catalog
+end
+
+local function fetch_single_mfg_release(plugin_dir, repo_slug)
+    local latest, lerr = query_github_json(plugin_dir, "https://api.github.com/repos/" .. repo_slug .. "/releases/latest")
+    if latest and type(latest.assets) == "table" then
+        local rec = build_release_record_from_github(latest, repo_slug)
+        if rec then
+            return rec, nil
+        end
+    end
+    local list, list_err = query_github_json(plugin_dir, "https://api.github.com/repos/" .. repo_slug .. "/releases?per_page=5")
+    if type(list) == "table" then
+        for _, item in ipairs(list) do
+            if type(item) == "table" and item.draft ~= true then
+                local rec = build_release_record_from_github(item, repo_slug)
+                if rec then
+                    return rec, nil
+                end
+            end
+        end
+    end
+    return nil, lerr or list_err or ("No .zip or .7z release asset found in " .. repo_slug)
+end
+
+local function find_legacy_cached_optiscaler(plugin_dir, version_id, all_meta)
+    local vid = sanitize_version_id(version_id)
+    if vid == "v0.9.5-final" then
+        local legacy = fs.join(get_cache_root(plugin_dir), "optiscaler", "v0.9.5")
+        local leg_bin = find_file_recursive(legacy, "optiscaler.dll", 0)
+        if leg_bin and fs.exists(leg_bin) then
+            return fs.parent_path(leg_bin), leg_bin
+        end
+    end
+    local tag_to_check = nil
+    if vid == "nightly-latest" then
+        local meta = all_meta or load_json_file(get_releases_meta_path(plugin_dir), {})
+        if type(meta.optiscaler) == "table" and type(meta.optiscaler.tag) == "string" and meta.optiscaler.tag ~= "" then
+            tag_to_check = meta.optiscaler.tag
+        end
+    elseif vid:match("^nightly%-") then
+        tag_to_check = vid
+    end
+    if tag_to_check then
+        local legacy = fs.join(get_cache_root(plugin_dir), "optiscaler", tag_to_check)
+        local leg_bin = find_file_recursive(legacy, "optiscaler.dll", 0)
+        if leg_bin and fs.exists(leg_bin) then
+            return fs.parent_path(leg_bin), leg_bin
+        end
+    end
+    return nil
+end
+
+local function is_version_cached_locally(plugin_dir, version_id, all_meta)
+    local vid = sanitize_version_id(version_id)
+    local cache_dir = get_optiscaler_version_cache_dir(plugin_dir, vid)
+    local local_bin = find_file_recursive(cache_dir, "optiscaler.dll", 0)
+    if local_bin and fs.exists(local_bin) then
+        return true, "local-cache", fs.parent_path(local_bin), local_bin
+    end
+
+    if vid == DEFAULT_OPTISCALER_VERSION_ID then
+        local src_dir, src_dll = find_local_dlss5manager_47e134cb_source()
+        if src_dir and src_dll then
+            return true, "dlss5manager-local", src_dir, src_dll
+        end
+    end
+
+    local leg_dir, leg_bin = find_legacy_cached_optiscaler(plugin_dir, vid, all_meta)
+    if leg_dir and leg_bin then
+        return true, "local-cache", leg_dir, leg_bin
+    end
+
+    return false, "github", "", ""
+end
+
+local function build_version_profiles(plugin_dir, all_meta)
+    local catalog = type(all_meta.optiscalerCatalog) == "table" and all_meta.optiscalerCatalog or {}
+    local nightly_latest = type(catalog.nightlyLatest) == "table" and catalog.nightlyLatest or (type(all_meta.optiscaler) == "table" and all_meta.optiscaler or nil)
+    local nightly_20260913 = type(catalog.nightly20260913) == "table" and catalog.nightly20260913 or nil
+    local stable_095 = type(catalog.stable095) == "table" and catalog.stable095 or nil
+    local recent_list = type(catalog.nightlyRecent) == "table" and catalog.nightlyRecent or {}
+
+    local profiles = {}
+    local seen_ids = {}
+
+    local function push_profile(p)
+        if seen_ids[p.id] then return end
+        seen_ids[p.id] = true
+        local cached, cache_source = is_version_cached_locally(plugin_dir, p.id, all_meta)
+        p.cached = cached
+        p.cacheSource = cache_source
+        profiles[#profiles + 1] = p
+    end
+
+    -- 1. Default / Recommended Classic 2-Column 47e134cb · 20260913_161523
+    push_profile({
+        id = DEFAULT_OPTISCALER_VERSION_ID,
+        label = "OptiScaler v10.0.0-dev (47e134cb) · Build 20260913_161523 (Recommended)",
+        shortLabel = "OptiScaler v10.0.0-dev (47e134cb) · 20260913_161523",
+        description = "Classic 2-Column UI · Neural Rendering · RTX 40 MFG unlock (2X-6X)",
+        tag = (nightly_20260913 and nightly_20260913.tag) or "nightly-20260913",
+        commitHash = "47e134cb",
+        buildTimestamp = "20260913_161523",
+        repo = DEFAULT_OPTISCALER_REPO,
+        assetName = (nightly_20260913 and nightly_20260913.assetName) or "OptiScaler_v10.0.0-pre1_20260913.7z",
+        assetUrl = (nightly_20260913 and nightly_20260913.assetUrl) or "",
+        htmlUrl = (nightly_20260913 and nightly_20260913.htmlUrl) or "https://github.com/optiscaler/OptiScaler-nightly/releases/tag/nightly-20260913",
+        recommended = true,
+    })
+
+    -- 2. Latest Nightly (Tabbed UI)
+    local latest_tag = (nightly_latest and nightly_latest.tag) or "nightly-latest"
+    local latest_commit = (nightly_latest and nightly_latest.commitHash ~= "" and nightly_latest.commitHash) or "latest"
+    local latest_date = (nightly_latest and nightly_latest.buildDate ~= "" and nightly_latest.buildDate) or "20261212+"
+    push_profile({
+        id = "nightly-latest",
+        label = string.format("Latest Nightly (v10.0.0-dev · %s · Tabbed UI)", latest_tag ~= "nightly-latest" and latest_tag or "20261212+"),
+        shortLabel = string.format("OptiScaler v10.0.0-dev (%s) · %s", latest_commit, latest_tag),
+        description = "OptiScaler-nightly · Latest Build (20261212+ Tabbed UI)",
+        tag = latest_tag,
+        commitHash = latest_commit,
+        buildTimestamp = latest_date,
+        repo = DEFAULT_OPTISCALER_REPO,
+        assetName = (nightly_latest and nightly_latest.assetName) or "",
+        assetUrl = (nightly_latest and nightly_latest.assetUrl) or "",
+        htmlUrl = (nightly_latest and nightly_latest.htmlUrl) or "https://github.com/optiscaler/OptiScaler-nightly/releases",
+        recommended = false,
+    })
+
+    -- 3. Additional recent nightly tags from OptiScaler-nightly/releases?per_page=100
+    for _, rec in ipairs(recent_list) do
+        local rtag = tostring(rec.tag or "")
+        if rtag ~= "" and rtag ~= latest_tag and rtag ~= "nightly-20260913" then
+            local vid = sanitize_version_id(rtag)
+            local commit = (rec.commitHash and rec.commitHash ~= "" and rec.commitHash) or rtag
+            local bdate = (rec.buildDate and rec.buildDate ~= "" and rec.buildDate) or rtag
+            push_profile({
+                id = vid,
+                label = string.format("OptiScaler Nightly (%s%s)", rtag, rec.commitHash and rec.commitHash ~= "" and (" · " .. rec.commitHash) or ""),
+                shortLabel = string.format("OptiScaler v10.0.0-dev (%s) · %s", commit, rtag),
+                description = "OptiScaler-nightly · " .. tostring(rec.assetName or rtag),
+                tag = rtag,
+                commitHash = commit,
+                buildTimestamp = bdate,
+                repo = DEFAULT_OPTISCALER_REPO,
+                assetName = tostring(rec.assetName or ""),
+                assetUrl = tostring(rec.assetUrl or ""),
+                htmlUrl = tostring(rec.htmlUrl or "https://github.com/optiscaler/OptiScaler-nightly/releases"),
+                recommended = false,
+            })
+        end
+    end
+
+    -- 4. Stable Maintenance Release v0.9.5-final
+    push_profile({
+        id = "v0.9.5-final",
+        label = "v0.9.5-final (Stable)",
+        shortLabel = "OptiScaler v0.9.5-final (Stable)",
+        description = "OptiScaler v0.9.5-final (Stable Maintenance Release)",
+        tag = (stable_095 and stable_095.tag) or "v0.9.5",
+        commitHash = "v0.9.5",
+        buildTimestamp = "20261116",
+        repo = FALLBACK_OPTISCALER_REPO,
+        assetName = (stable_095 and stable_095.assetName) or "Optiscaler_0.9.5-final.20261116.7z",
+        assetUrl = (stable_095 and stable_095.assetUrl) or "",
+        htmlUrl = (stable_095 and stable_095.htmlUrl) or "https://github.com/optiscaler/OptiScaler/releases/tag/v0.9.5",
+        recommended = false,
+    })
+
+    return profiles
+end
+
+local function find_profile_by_id(profiles, version_id)
+    local target = sanitize_version_id(version_id)
+    for _, p in ipairs(profiles) do
+        if p.id == target then
+            return p
+        end
+    end
+    return profiles[1]
+end
+
 local function register_mfg_binary_hash(plugin_dir, bin_path, tag)
     if type(bin_path) ~= "string" or bin_path == "" or not fs.exists(bin_path) then
         return nil, 0
@@ -479,37 +786,144 @@ local function register_mfg_binary_hash(plugin_dir, bin_path, tag)
     return sha, size_bytes
 end
 
-local function ensure_release_cached(plugin_dir, tool_key, repo_slug, force_fetch)
+local function ensure_optiscaler_version_cached(plugin_dir, cfg, version_id, force_fetch)
+    local vid = sanitize_version_id(version_id)
     local meta_path = get_releases_meta_path(plugin_dir)
     local all_meta = load_json_file(meta_path, {})
-    local cached_meta = type(all_meta[tool_key]) == "table" and all_meta[tool_key] or nil
+
+    -- 1. Check plugin-local data/optiscaler-cache/<versionId>/ first
+    local cache_dir = get_optiscaler_version_cache_dir(plugin_dir, vid)
+    if not force_fetch then
+        local existing_bin = find_file_recursive(cache_dir, "optiscaler.dll", 0)
+        if existing_bin and fs.exists(existing_bin) then
+            local profiles = build_version_profiles(plugin_dir, all_meta)
+            local prof = find_profile_by_id(profiles, vid)
+            return true, {
+                versionId = vid,
+                profile = prof,
+                extractedRoot = fs.parent_path(existing_bin),
+                primaryBinary = existing_bin,
+                cacheRoot = cache_dir,
+            }, nil
+        end
+    end
+
+    -- 2. Check local DLSS 5 MANAGER (47e134cb) or legacy upscaler_cache before network
+    local import_dir = nil
+    if vid == DEFAULT_OPTISCALER_VERSION_ID then
+        local src_dir, src_dll = find_local_dlss5manager_47e134cb_source()
+        if src_dir and src_dll then
+            import_dir = src_dir
+        end
+    end
+    if not import_dir and not force_fetch then
+        local leg_dir, leg_bin = find_legacy_cached_optiscaler(plugin_dir, vid, all_meta)
+        if leg_dir and leg_bin then
+            import_dir = leg_dir
+        end
+    end
+    if import_dir then
+        if fs.is_directory(cache_dir) then
+            remove_dir_recursive(cache_dir)
+        end
+        fs.create_directories(cache_dir)
+        copy_plain_tree(import_dir, cache_dir, true)
+        local copied_bin = find_file_recursive(cache_dir, "optiscaler.dll", 0)
+        if copied_bin and fs.exists(copied_bin) then
+            local profiles = build_version_profiles(plugin_dir, all_meta)
+            local prof = find_profile_by_id(profiles, vid)
+            return true, {
+                versionId = vid,
+                profile = prof,
+                extractedRoot = fs.parent_path(copied_bin),
+                primaryBinary = copied_bin,
+                cacheRoot = cache_dir,
+            }, nil
+        end
+    end
+
+    -- 3. Fetch GitHub catalog if assetUrl missing or force_fetch
+    local profiles = build_version_profiles(plugin_dir, all_meta)
+    local prof = find_profile_by_id(profiles, vid)
+    if not prof or prof.assetUrl == "" or force_fetch then
+        local catalog = fetch_optiscaler_catalog(plugin_dir)
+        all_meta.optiscalerCatalog = catalog
+        if catalog.nightlyLatest then
+            all_meta.optiscaler = catalog.nightlyLatest
+        end
+        save_json_file(meta_path, all_meta)
+        profiles = build_version_profiles(plugin_dir, all_meta)
+        prof = find_profile_by_id(profiles, vid)
+    end
+
+    if not prof or tostring(prof.assetUrl or "") == "" then
+        return false, nil, "Could not resolve download URL for OptiScaler build " .. vid
+    end
+
+    local downloads_dir = fs.join(get_cache_root(plugin_dir), "_downloads")
+    fs.create_directories(downloads_dir)
+    local asset_name = prof.assetName ~= "" and prof.assetName or (vid .. ".7z")
+    local dl_path = fs.join(downloads_dir, asset_name)
+    local tmp_dir = fs.join(plugin_dir, "data", "tmp")
+    local curl_exe = get_curl_exe()
+    local dl_cmd = string.format(
+        '%s -fsSL --retry 2 --connect-timeout 15 --max-time 240 -H "User-Agent: DLSSMFGManager" -L -o %s %s',
+        quote_arg(curl_exe),
+        quote_arg(dl_path),
+        quote_arg(prof.assetUrl)
+    )
+    local dcode, _, derr = win32.run_hidden_capture(curl_exe, dl_cmd, tmp_dir, 245000)
+    if dcode ~= 0 or not fs.exists(dl_path) then
+        return false, nil, "Failed to download " .. asset_name .. ": " .. tostring(derr)
+    end
+
+    if fs.is_directory(cache_dir) then
+        remove_dir_recursive(cache_dir)
+    end
+    fs.create_directories(cache_dir)
+
+    local ext_ok, ext_err = extract_archive(plugin_dir, dl_path, cache_dir, asset_name)
+    pcall(fs.remove, dl_path)
+    if not ext_ok then
+        return false, nil, "Failed to extract " .. asset_name .. ": " .. tostring(ext_err)
+    end
+
+    local marker_file = find_file_recursive(cache_dir, "optiscaler.dll", 0)
+    if not marker_file then
+        return false, nil, "Downloaded archive did not contain OptiScaler.dll for " .. vid
+    end
+
+    return true, {
+        versionId = vid,
+        profile = prof,
+        extractedRoot = fs.parent_path(marker_file),
+        primaryBinary = marker_file,
+        cacheRoot = cache_dir,
+    }, nil
+end
+
+local function ensure_mfg_release_cached(plugin_dir, repo_slug, force_fetch)
+    local meta_path = get_releases_meta_path(plugin_dir)
+    local all_meta = load_json_file(meta_path, {})
+    local cached_meta = type(all_meta.mfg) == "table" and all_meta.mfg or nil
 
     if not force_fetch and cached_meta and cached_meta.repo == repo_slug and cached_meta.tag then
-        local cand = fs.join(get_cache_root(plugin_dir), tool_key, sanitize_tag_folder(cached_meta.tag))
-        if fs.is_directory(cand) and cached_meta.extractedRoot and fs.is_directory(cached_meta.extractedRoot)
-            and cached_meta.primaryBinary and fs.exists(cached_meta.primaryBinary)
-        then
+        if cached_meta.primaryBinary and fs.exists(cached_meta.primaryBinary) then
             return true, cached_meta, nil
         end
     end
 
-    local rel, ferr = fetch_github_release(plugin_dir, tool_key, repo_slug)
+    local rel, ferr = fetch_single_mfg_release(plugin_dir, repo_slug)
     if not rel then
-        if cached_meta and cached_meta.extractedRoot and fs.is_directory(cached_meta.extractedRoot)
-            and cached_meta.primaryBinary and fs.exists(cached_meta.primaryBinary)
-        then
+        if cached_meta and cached_meta.primaryBinary and fs.exists(cached_meta.primaryBinary) then
             return true, cached_meta, nil
         end
         return false, nil, ferr
     end
 
-    local extract_dir = fs.join(get_cache_root(plugin_dir), tool_key, sanitize_tag_folder(rel.tag))
-    local marker_file = nil
-    if tool_key == "optiscaler" then
-        marker_file = find_file_recursive(extract_dir, "optiscaler.dll", 0)
-    else
-        marker_file = find_file_recursive(extract_dir, "mfgunlocker.dll", 0)
-    end
+    local tag_safe = tostring(rel.tag or "latest"):gsub("[^A-Za-z0-9_.%-]", "_")
+    local extract_dir = fs.join(get_cache_root(plugin_dir), "mfg", tag_safe)
+    local marker_file = find_file_recursive(extract_dir, "mfgunlocker.dll", 0)
 
     if not marker_file then
         local downloads_dir = fs.join(get_cache_root(plugin_dir), "_downloads")
@@ -535,30 +949,22 @@ local function ensure_release_cached(plugin_dir, tool_key, repo_slug, force_fetc
 
         local ext_ok, ext_err = extract_archive(plugin_dir, dl_path, extract_dir, rel.assetName)
         pcall(fs.remove, dl_path)
-
         if not ext_ok then
             return false, nil, "Failed to extract " .. rel.assetName .. ": " .. tostring(ext_err)
         end
-
-        if tool_key == "optiscaler" then
-            marker_file = find_file_recursive(extract_dir, "optiscaler.dll", 0)
-        else
-            marker_file = find_file_recursive(extract_dir, "mfgunlocker.dll", 0)
-        end
+        marker_file = find_file_recursive(extract_dir, "mfgunlocker.dll", 0)
     end
 
     if not marker_file then
-        return false, nil, "Downloaded archive did not contain expected binary for " .. tool_key
+        return false, nil, "Downloaded archive did not contain MFGUnlocker.dll"
     end
 
     rel.extractedRoot = fs.parent_path(marker_file)
     rel.primaryBinary = marker_file
-    if tool_key == "mfg" then
-        local sha, sz = register_mfg_binary_hash(plugin_dir, marker_file, rel.tag)
-        rel.primarySha256 = sha
-        rel.primarySizeBytes = sz
-    end
-    all_meta[tool_key] = rel
+    local sha, sz = register_mfg_binary_hash(plugin_dir, marker_file, rel.tag)
+    rel.primarySha256 = sha
+    rel.primarySizeBytes = sz
+    all_meta.mfg = rel
     save_json_file(meta_path, all_meta)
     return true, rel, nil
 end
@@ -575,19 +981,16 @@ function M.refresh_github_releases(plugin_dir, cfg, force_fetch)
     }
 
     if force_fetch then
-        local orel, oerr = fetch_github_release(plugin_dir, "optiscaler", ucfg.optiscalerRepo)
-        if orel then
-            if results.optiscaler and results.optiscaler.tag == orel.tag then
-                orel.extractedRoot = results.optiscaler.extractedRoot
-                orel.primaryBinary = results.optiscaler.primaryBinary
-            end
-            all_meta.optiscaler = orel
-            results.optiscaler = orel
-        elseif oerr then
-            results.errors.optiscaler = oerr
+        local catalog = fetch_optiscaler_catalog(plugin_dir)
+        all_meta.optiscalerCatalog = catalog
+        if catalog.nightlyLatest then
+            all_meta.optiscaler = catalog.nightlyLatest
+            results.optiscaler = catalog.nightlyLatest
+        elseif catalog.errors.optiscaler then
+            results.errors.optiscaler = catalog.errors.optiscaler
         end
 
-        local mrel, merr = fetch_github_release(plugin_dir, "mfg", ucfg.mfgRepo)
+        local mrel, merr = fetch_single_mfg_release(plugin_dir, ucfg.mfgRepo)
         if mrel then
             if results.mfg and results.mfg.tag == mrel.tag then
                 mrel.extractedRoot = results.mfg.extractedRoot
@@ -604,6 +1007,7 @@ function M.refresh_github_releases(plugin_dir, cfg, force_fetch)
         save_json_file(meta_path, all_meta)
     end
 
+    results.versions = build_version_profiles(plugin_dir, all_meta)
     return results
 end
 
@@ -880,7 +1284,7 @@ local function copy_dir_tree_tracked(src_dir, dst_dir, skip_root_dll, target_dll
         local name = tostring(e.name or "")
         local lower = name:lower()
         if e.is_directory then
-            if lower ~= "setup" and not lower:match("^old") then
+            if lower ~= "setup" and not lower:match("^old") and lower ~= "docs" and lower ~= "images" and lower ~= "tests" then
                 local sub_dst = fs.join(dst_dir, name)
                 local existed = fs.is_directory(sub_dst)
                 copy_dir_tree_tracked(e.path, sub_dst, false, nil, plugin_dir, game_key, out_files, out_dirs, out_backups)
@@ -905,7 +1309,7 @@ local function build_ini_updates_from_config(u)
     local sk_raw = tostring(u.shortcutKey or "0x08"):lower()
     local sk_val = SHORTCUT_MAP[sk_raw] and ("0x" .. sk_raw:sub(3):upper()) or "0x08"
 
-    local updates = {
+    return {
         { section = "Menu", key = "ShortcutKey", value = sk_val },
         { section = "Upscalers", key = "Dx12Upscaler", value = is_vk and "auto" or "dlss" },
         { section = "Upscalers", key = "Dx11Upscaler", value = (u.installMode == "dx11") and "dlss" or "auto" },
@@ -914,7 +1318,6 @@ local function build_ini_updates_from_config(u)
         { section = "DLSS", key = "RenderPresetOverride", value = is_new_model and "true" or "false" },
         { section = "DLSS", key = "RenderPresetForAll", value = is_new_model and "10" or "auto" },
     }
-    return updates
 end
 
 local function ensure_cached_mfg_hash_indexed(plugin_dir, mfg_st)
@@ -938,30 +1341,62 @@ end
 
 local function detect_installed_state(plugin_dir, game_key, target_dir, ucfg_game)
     local manifest = load_manifest(plugin_dir, game_key)
+    local inst_state = load_installed_state(plugin_dir)
+    local inst_rec = type(inst_state.games[game_key]) == "table" and inst_state.games[game_key] or nil
+
     local opt_installed = false
     local opt_version = ""
+    local opt_version_id = ""
+    local opt_commit_hash = ""
+    local opt_build_ts = ""
     local opt_display_version = ""
     local opt_file_count = 0
     local active_dll = ucfg_game.dllName or "dxgi.dll"
 
     if target_dir ~= "" and fs.is_directory(target_dir) then
         local ini_exists = fs.exists(fs.join(target_dir, "OptiScaler.ini"))
-        if manifest.optiscaler and manifest.optiscaler.targetDir and norm_path(manifest.optiscaler.targetDir):lower() == norm_path(target_dir):lower() then
+        if inst_rec and inst_rec.targetDir and norm_path(inst_rec.targetDir):lower() == norm_path(target_dir):lower() then
+            local main_dll_path = inst_rec.mainDllPath or fs.join(target_dir, inst_rec.dllName or active_dll)
+            if fs.exists(main_dll_path) or ini_exists then
+                opt_installed = true
+                opt_version = tostring(inst_rec.tag or inst_rec.version or "")
+                opt_version_id = tostring(inst_rec.versionId or "")
+                opt_commit_hash = tostring(inst_rec.commitHash or "")
+                opt_build_ts = tostring(inst_rec.buildTimestamp or "")
+                opt_display_version = tostring(inst_rec.displayVersion or "")
+                active_dll = tostring(inst_rec.dllName or active_dll)
+                opt_file_count = manifest.optiscaler and #(manifest.optiscaler.files or {}) or 0
+            end
+        elseif manifest.optiscaler and manifest.optiscaler.targetDir and norm_path(manifest.optiscaler.targetDir):lower() == norm_path(target_dir):lower() then
             local main_dll_path = manifest.optiscaler.mainDllPath or fs.join(target_dir, manifest.optiscaler.dllName or active_dll)
             if fs.exists(main_dll_path) or ini_exists then
                 opt_installed = true
                 opt_version = tostring(manifest.optiscaler.version or "")
-                opt_display_version = tostring(manifest.optiscaler.displayVersion or derive_optiscaler_display_tag(manifest.optiscaler.repo, opt_version, ""))
+                opt_version_id = tostring(manifest.optiscaler.versionId or "")
+                opt_commit_hash = tostring(manifest.optiscaler.commitHash or "")
+                opt_build_ts = tostring(manifest.optiscaler.buildTimestamp or "")
+                opt_display_version = tostring(manifest.optiscaler.displayVersion or opt_version)
                 active_dll = tostring(manifest.optiscaler.dllName or active_dll)
                 opt_file_count = #(manifest.optiscaler.files or {})
             end
         elseif ini_exists then
             opt_installed = true
             opt_version = "External"
-            opt_display_version = "External"
+            opt_display_version = "External OptiScaler"
             for _, cand in ipairs(OPTISCALER_PRESET_DLLS) do
-                if fs.exists(fs.join(target_dir, cand)) then
+                local cand_path = fs.join(target_dir, cand)
+                if fs.exists(cand_path) then
                     active_dll = cand
+                    local bin_meta = inspect_optiscaler_binary_metadata(cand_path)
+                    if bin_meta then
+                        opt_version = bin_meta.version
+                        opt_commit_hash = bin_meta.commitHash
+                        opt_build_ts = bin_meta.buildTimestamp
+                        opt_display_version = bin_meta.displayVersion
+                        if opt_commit_hash == "47e134cb" then
+                            opt_version_id = DEFAULT_OPTISCALER_VERSION_ID
+                        end
+                    end
                     break
                 end
             end
@@ -1043,7 +1478,6 @@ local function detect_installed_state(plugin_dir, game_key, target_dir, ucfg_gam
         end
     end
 
-    -- Build collision / occupancy map for all MFG candidate DLL names
     local mfg_dll_states = {}
     local check_list = {}
     local seen_dlls = {}
@@ -1093,6 +1527,9 @@ local function detect_installed_state(plugin_dir, game_key, target_dir, ucfg_gam
     return {
         optiscalerInstalled = opt_installed,
         optiscalerVersion = opt_version,
+        optiscalerVersionId = opt_version_id,
+        optiscalerCommitHash = opt_commit_hash,
+        optiscalerBuildTimestamp = opt_build_ts,
         optiscalerDisplayVersion = opt_display_version,
         optiscalerFileCount = opt_file_count,
         activeDllName = active_dll,
@@ -1122,15 +1559,16 @@ function M.get_game_status(plugin_dir, cfg, game_key, entry, install_dir, fetch_
     local target_dir = target_exe ~= "" and fs.parent_path(target_exe) or install_dir
 
     local st = detect_installed_state(plugin_dir, game_key, target_dir, ugame)
+    local versions = releases.versions or {}
+    local selected_prof = find_profile_by_id(versions, ugame.selectedVersion)
+
     local opt_latest_tag = releases.optiscaler and releases.optiscaler.tag or ""
-    local opt_latest_display = (releases.optiscaler and (releases.optiscaler.displayTag or releases.optiscaler.tag)) or "v0.10.0-dev"
     local mfg_latest_tag = releases.mfg and releases.mfg.tag or ""
 
     local opt_update = st.optiscalerInstalled
-        and opt_latest_tag ~= ""
-        and st.optiscalerVersion ~= ""
-        and st.optiscalerVersion ~= "External"
-        and st.optiscalerVersion ~= opt_latest_tag
+        and st.optiscalerVersionId ~= ""
+        and selected_prof ~= nil
+        and st.optiscalerVersionId ~= selected_prof.id
     local mfg_update = st.mfgInstalled
         and mfg_latest_tag ~= ""
         and st.mfgVersion ~= ""
@@ -1144,8 +1582,10 @@ function M.get_game_status(plugin_dir, cfg, game_key, entry, install_dir, fetch_
         targetExe = target_exe,
         targetDir = target_dir,
         candidates = candidates,
+        versions = versions,
         settings = {
             selectedExe = ugame.selectedExe,
+            selectedVersion = selected_prof and selected_prof.id or ugame.selectedVersion,
             installMode = ugame.installMode,
             api = ugame.api,
             model = ugame.model,
@@ -1158,9 +1598,12 @@ function M.get_game_status(plugin_dir, cfg, game_key, entry, install_dir, fetch_
         status = {
             optiscalerInstalled = st.optiscalerInstalled,
             optiscalerVersion = st.optiscalerVersion,
+            optiscalerVersionId = st.optiscalerVersionId,
+            optiscalerCommitHash = st.optiscalerCommitHash,
+            optiscalerBuildTimestamp = st.optiscalerBuildTimestamp,
             optiscalerDisplayVersion = st.optiscalerDisplayVersion,
             optiscalerLatestTag = opt_latest_tag,
-            optiscalerLatestDisplay = opt_latest_display,
+            optiscalerLatestDisplay = selected_prof and selected_prof.shortLabel or "OptiScaler v10.0.0-dev (47e134cb) · 20260913_161523",
             optiscalerUpdateAvailable = opt_update,
             optiscalerFileCount = st.optiscalerFileCount,
             activeDllName = st.activeDllName,
@@ -1194,6 +1637,9 @@ function M.apply_game_settings(plugin_dir, cfg, game_key, entry, install_dir, pa
     end
     if patch.selectedExe ~= nil then
         ugame.selectedExe = utils.trim(tostring(patch.selectedExe))
+    end
+    if patch.selectedVersion ~= nil then
+        ugame.selectedVersion = sanitize_version_id(patch.selectedVersion)
     end
     if patch.installMode ~= nil then
         ugame.installMode = normalize_install_mode(patch.installMode)
@@ -1281,6 +1727,13 @@ function M.apply_game_settings(plugin_dir, cfg, game_key, entry, install_dir, pa
                     end
                     save_manifest(plugin_dir, game_key, manifest)
                 end
+
+                local inst_st = load_installed_state(plugin_dir)
+                if type(inst_st.games[game_key]) == "table" then
+                    inst_st.games[game_key].dllName = new_dll
+                    inst_st.games[game_key].mainDllPath = new_path
+                    save_installed_state(plugin_dir, inst_st)
+                end
             end
         end
     end
@@ -1292,9 +1745,12 @@ function M.apply_game_settings(plugin_dir, cfg, game_key, entry, install_dir, pa
     return M.get_game_status(plugin_dir, cfg, game_key, entry, install_dir, false)
 end
 
-function M.install_optiscaler(plugin_dir, cfg, game_key, entry, install_dir)
+function M.install_optiscaler(plugin_dir, cfg, game_key, entry, install_dir, requested_version_id)
     local uglobal = M.ensure_upscaler_defaults(cfg)
     local ugame = M.ensure_game_upscaler_entry(entry)
+    local version_id = sanitize_version_id(requested_version_id or ugame.selectedVersion)
+    ugame.selectedVersion = version_id
+
     local candidates = M.detect_game_binaries(install_dir)
     local target_exe = (ugame.selectedExe ~= "" and fs.exists(ugame.selectedExe))
         and ugame.selectedExe
@@ -1316,21 +1772,21 @@ function M.install_optiscaler(plugin_dir, cfg, game_key, entry, install_dir)
         M.remove_optiscaler(plugin_dir, cfg, game_key, entry, install_dir)
     end
 
-    local ok_cache, rel, cerr = ensure_release_cached(plugin_dir, "optiscaler", uglobal.optiscalerRepo, false)
-    if not ok_cache or not rel then
-        return false, cerr or "Failed to fetch OptiScaler release"
+    local ok_cache, resolved, cerr = ensure_optiscaler_version_cached(plugin_dir, cfg, version_id, false)
+    if not ok_cache or not resolved then
+        return false, cerr or ("Failed to resolve OptiScaler version " .. version_id)
     end
 
     local files = {}
     local dirs = {}
     local backups = {}
 
-    copy_dir_tree_tracked(rel.extractedRoot, target_dir, true, dll_name, plugin_dir, game_key, files, dirs, backups)
+    copy_dir_tree_tracked(resolved.extractedRoot, target_dir, true, dll_name, plugin_dir, game_key, files, dirs, backups)
 
-    local archive_root = fs.join(get_cache_root(plugin_dir), "optiscaler", sanitize_tag_folder(rel.tag))
-    if fs.is_directory(archive_root) and norm_path(archive_root):lower() ~= norm_path(rel.extractedRoot):lower() then
-        local opt_sub_src = fs.join(archive_root, "OptiScaler")
-        if fs.is_directory(opt_sub_src) and norm_path(opt_sub_src):lower() ~= norm_path(rel.extractedRoot):lower() then
+    local cache_root = resolved.cacheRoot
+    if fs.is_directory(cache_root) and norm_path(cache_root):lower() ~= norm_path(resolved.extractedRoot):lower() then
+        local opt_sub_src = fs.join(cache_root, "OptiScaler")
+        if fs.is_directory(opt_sub_src) and norm_path(opt_sub_src):lower() ~= norm_path(resolved.extractedRoot):lower() then
             local opt_sub_dst = fs.join(target_dir, "OptiScaler")
             local existed = fs.is_directory(opt_sub_dst)
             copy_dir_tree_tracked(opt_sub_src, opt_sub_dst, false, nil, plugin_dir, game_key, files, dirs, backups)
@@ -1342,7 +1798,7 @@ function M.install_optiscaler(plugin_dir, cfg, game_key, entry, install_dir)
 
     if not has_tracked_file_named(files, "nvngx_dlss.dll") then
         local dlss_candidates = {
-            fs.is_directory(archive_root) and find_file_recursive(archive_root, "nvngx_dlss.dll", 0) or nil,
+            fs.is_directory(cache_root) and find_file_recursive(cache_root, "nvngx_dlss.dll", 0) or nil,
             fs.join(get_cache_root(plugin_dir), "optiscaler", "nvngx_dlss.dll"),
             fs.join(get_cache_root(plugin_dir), "nvngx_dlss.dll"),
         }
@@ -1375,20 +1831,47 @@ function M.install_optiscaler(plugin_dir, cfg, game_key, entry, install_dir)
         files[#files + 1] = ini_path
     end
 
+    local prof = resolved.profile or {}
+    local dll_meta = inspect_optiscaler_binary_metadata(fs.join(target_dir, dll_name))
+    local commit_hash = (dll_meta and dll_meta.commitHash) or tostring(prof.commitHash or "")
+    local build_ts = (dll_meta and dll_meta.buildTimestamp ~= "" and dll_meta.buildTimestamp) or tostring(prof.buildTimestamp or "")
+    local display_ver = (dll_meta and dll_meta.displayVersion) or tostring(prof.shortLabel or prof.label or version_id)
+    local tag_str = tostring(prof.tag or version_id)
+    local installed_at = os.date("!%Y-%m-%dT%H:%M:%SZ")
+
     local manifest = load_manifest(plugin_dir, game_key)
     manifest.optiscaler = {
-        version = rel.tag,
-        displayVersion = rel.displayTag or derive_optiscaler_display_tag(uglobal.optiscalerRepo, rel.tag, rel.assetName),
-        repo = rel.repo or uglobal.optiscalerRepo,
+        versionId = version_id,
+        version = tag_str,
+        commitHash = commit_hash,
+        buildTimestamp = build_ts,
+        displayVersion = display_ver,
+        repo = tostring(prof.repo or uglobal.optiscalerRepo),
         targetDir = target_dir,
         dllName = dll_name,
         mainDllPath = fs.join(target_dir, dll_name),
         files = files,
         dirs = dirs,
         backups = backups,
-        installedAt = os.date("!%Y-%m-%dT%H:%M:%SZ"),
+        installedAt = installed_at,
     }
     save_manifest(plugin_dir, game_key, manifest)
+
+    local inst_st = load_installed_state(plugin_dir)
+    inst_st.games[game_key] = {
+        versionId = version_id,
+        tag = tag_str,
+        commitHash = commit_hash,
+        buildTimestamp = build_ts,
+        displayVersion = display_ver,
+        repo = tostring(prof.repo or uglobal.optiscalerRepo),
+        targetDir = target_dir,
+        dllName = dll_name,
+        mainDllPath = fs.join(target_dir, dll_name),
+        installedAt = installed_at,
+    }
+    save_installed_state(plugin_dir, inst_st)
+
     return true, nil
 end
 
@@ -1410,21 +1893,26 @@ function M.remove_optiscaler(plugin_dir, cfg, game_key, entry, install_dir)
         restore_backups_for_section(opt.backups)
         manifest.optiscaler = nil
         save_manifest(plugin_dir, game_key, manifest)
-        return true, nil
+    else
+        local ugame = M.ensure_game_upscaler_entry(entry)
+        local candidates = M.detect_game_binaries(install_dir)
+        local target_exe = (ugame.selectedExe ~= "" and fs.exists(ugame.selectedExe))
+            and ugame.selectedExe
+            or (candidates[1] and candidates[1].path or "")
+        local target_dir = target_exe ~= "" and fs.parent_path(target_exe) or install_dir
+        if target_dir ~= "" and fs.is_directory(target_dir) then
+            pcall(fs.remove, fs.join(target_dir, "OptiScaler.ini"))
+            local fallback_dll = fs.join(target_dir, ugame.dllName or "dxgi.dll")
+            if fs.exists(fallback_dll) then
+                pcall(fs.remove, fallback_dll)
+            end
+        end
     end
 
-    local ugame = M.ensure_game_upscaler_entry(entry)
-    local candidates = M.detect_game_binaries(install_dir)
-    local target_exe = (ugame.selectedExe ~= "" and fs.exists(ugame.selectedExe))
-        and ugame.selectedExe
-        or (candidates[1] and candidates[1].path or "")
-    local target_dir = target_exe ~= "" and fs.parent_path(target_exe) or install_dir
-    if target_dir ~= "" and fs.is_directory(target_dir) then
-        pcall(fs.remove, fs.join(target_dir, "OptiScaler.ini"))
-        local fallback_dll = fs.join(target_dir, ugame.dllName or "dxgi.dll")
-        if fs.exists(fallback_dll) then
-            pcall(fs.remove, fallback_dll)
-        end
+    local inst_st = load_installed_state(plugin_dir)
+    if inst_st.games[game_key] ~= nil then
+        inst_st.games[game_key] = nil
+        save_installed_state(plugin_dir, inst_st)
     end
     return true, nil
 end
@@ -1459,7 +1947,7 @@ function M.install_mfg(plugin_dir, cfg, game_key, entry, install_dir, requested_
         pcall(fs.remove, st.mfgFilePath)
     end
 
-    local ok_cache, rel, cerr = ensure_release_cached(plugin_dir, "mfg", uglobal.mfgRepo, false)
+    local ok_cache, rel, cerr = ensure_mfg_release_cached(plugin_dir, uglobal.mfgRepo, false)
     if not ok_cache or not rel then
         return false, cerr or "Failed to fetch MFG-Unlocker release"
     end
@@ -1566,7 +2054,6 @@ function M.remove_mfg(plugin_dir, cfg, game_key, entry, install_dir, clean_logs)
     mfg_st.games[game_key] = nil
     save_mfg_state(plugin_dir, mfg_st)
 
-    -- Clean optional RTXMFG-*.log files while strictly preserving RTXMFG-Universal.json
     if clean_logs ~= false and target_dir ~= "" and fs.is_directory(target_dir) then
         local ok_list, entries = pcall(fs.list, target_dir)
         if ok_list and type(entries) == "table" then

@@ -39,6 +39,22 @@ export interface MfgDllOccupancy {
     occupiedBy: 'optiscaler' | 'game' | null;
 }
 
+export interface OptiScalerVersionProfile {
+    id: string;
+    label: string;
+    shortLabel: string;
+    description: string;
+    tag: string;
+    commitHash: string;
+    buildTimestamp: string;
+    repo: string;
+    assetName: string;
+    htmlUrl: string;
+    cached: boolean;
+    cacheSource: 'local-cache' | 'dlss5manager-local' | 'github';
+    recommended: boolean;
+}
+
 export type InstallModeOption = 'optiscaler' | 'dx12' | 'dx11' | 'dx9' | 'vulkan';
 
 export interface UpscalerGameState {
@@ -48,8 +64,10 @@ export interface UpscalerGameState {
     targetExe: string;
     targetDir: string;
     candidates: UpscalerCandidate[];
+    versions: OptiScalerVersionProfile[];
     settings: {
         selectedExe: string;
+        selectedVersion: string;
         installMode: InstallModeOption;
         api: 'dx12' | 'vulkan';
         model: 'new' | 'old';
@@ -62,6 +80,9 @@ export interface UpscalerGameState {
     status: {
         optiscalerInstalled: boolean;
         optiscalerVersion: string;
+        optiscalerVersionId: string;
+        optiscalerCommitHash: string;
+        optiscalerBuildTimestamp: string;
         optiscalerDisplayVersion: string;
         optiscalerLatestTag: string;
         optiscalerLatestDisplay: string;
@@ -128,6 +149,29 @@ function normalizeMfgDllStates(raw: unknown): Record<string, MfgDllOccupancy> {
     return out;
 }
 
+function normalizeVersionProfiles(raw: unknown): OptiScalerVersionProfile[] {
+    return toArray<OptiScalerVersionProfile>(raw).map((v) => {
+        const src = String(v?.cacheSource ?? 'github');
+        const cacheSource: OptiScalerVersionProfile['cacheSource'] =
+            src === 'local-cache' || src === 'dlss5manager-local' ? src : 'github';
+        return {
+            id: String(v?.id ?? ''),
+            label: String(v?.label ?? v?.id ?? ''),
+            shortLabel: String(v?.shortLabel ?? v?.label ?? ''),
+            description: String(v?.description ?? ''),
+            tag: String(v?.tag ?? ''),
+            commitHash: String(v?.commitHash ?? ''),
+            buildTimestamp: String(v?.buildTimestamp ?? ''),
+            repo: String(v?.repo ?? 'optiscaler/OptiScaler-nightly'),
+            assetName: String(v?.assetName ?? ''),
+            htmlUrl: String(v?.htmlUrl ?? 'https://github.com/optiscaler/OptiScaler-nightly/releases'),
+            cached: Boolean(v?.cached),
+            cacheSource,
+            recommended: Boolean(v?.recommended),
+        };
+    });
+}
+
 function normalizeUpscalerState(raw: any, game: GameContext): UpscalerGameState {
     const st = raw?.status ?? {};
     const cfg = raw?.settings ?? {};
@@ -144,8 +188,10 @@ function normalizeUpscalerState(raw: any, game: GameContext): UpscalerGameState 
             dir: String(c?.dir ?? ''),
             sizeBytes: Number(c?.sizeBytes) || 0,
         })),
+        versions: normalizeVersionProfiles(raw?.versions),
         settings: {
             selectedExe: String(cfg?.selectedExe ?? ''),
+            selectedVersion: String(cfg?.selectedVersion ?? '47e134cb-20260913'),
             installMode: normalizeInstallMode(cfg?.installMode),
             api: String(cfg?.api ?? 'dx12').toLowerCase() === 'vulkan' ? 'vulkan' : 'dx12',
             model: String(cfg?.model ?? 'new').toLowerCase() === 'old' ? 'old' : 'new',
@@ -158,9 +204,12 @@ function normalizeUpscalerState(raw: any, game: GameContext): UpscalerGameState 
         status: {
             optiscalerInstalled: Boolean(st?.optiscalerInstalled),
             optiscalerVersion: String(st?.optiscalerVersion ?? ''),
+            optiscalerVersionId: String(st?.optiscalerVersionId ?? ''),
+            optiscalerCommitHash: String(st?.optiscalerCommitHash ?? ''),
+            optiscalerBuildTimestamp: String(st?.optiscalerBuildTimestamp ?? ''),
             optiscalerDisplayVersion: String(st?.optiscalerDisplayVersion ?? ''),
             optiscalerLatestTag: String(st?.optiscalerLatestTag ?? ''),
-            optiscalerLatestDisplay: String(st?.optiscalerLatestDisplay ?? 'v0.10.0-dev'),
+            optiscalerLatestDisplay: String(st?.optiscalerLatestDisplay ?? 'OptiScaler v10.0.0-dev (47e134cb) · 20260913_161523'),
             optiscalerUpdateAvailable: Boolean(st?.optiscalerUpdateAvailable),
             optiscalerFileCount: Number(st?.optiscalerFileCount) || 0,
             activeDllName: String(st?.activeDllName ?? 'dxgi.dll'),
@@ -225,9 +274,17 @@ export async function saveGameUpscalerConfig(
     return normalizeUpscalerState(JSON.parse(raw), game);
 }
 
-export async function installOptiScaler(game: GameContext): Promise<UpscalerGameState> {
+export async function installOptiScaler(
+    game: GameContext,
+    versionId?: string,
+): Promise<UpscalerGameState> {
     const raw = await rpcInstallOptiScaler({
-        payload: JSON.stringify({ gameKey: game.gameKey, title: game.title, isNonSteam: game.isNonSteam }),
+        payload: JSON.stringify({
+            gameKey: game.gameKey,
+            title: game.title,
+            isNonSteam: game.isNonSteam,
+            versionId,
+        }),
     });
     return normalizeUpscalerState(JSON.parse(raw), game);
 }

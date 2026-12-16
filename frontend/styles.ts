@@ -428,6 +428,60 @@ export const DMM_CSS = `
     white-space: nowrap;
 }
 
+.dmm-version-wrap {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.dmm-version-badges {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+}
+
+.dmm-badge-cached {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 9px;
+    border-radius: 999px;
+    border: 1px solid rgba(52, 211, 153, 0.48);
+    background: rgba(16, 185, 129, 0.16);
+    color: #6ee7b7;
+    font-family: var(--aika-font-mono, ui-monospace, monospace);
+    font-size: 10.5px;
+    font-weight: 700;
+}
+
+.dmm-badge-download {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 9px;
+    border-radius: 999px;
+    border: 1px solid rgba(56, 189, 248, 0.42);
+    background: rgba(56, 189, 248, 0.12);
+    color: #7dd3fc;
+    font-family: var(--aika-font-mono, ui-monospace, monospace);
+    font-size: 10.5px;
+    font-weight: 700;
+}
+
+.dmm-badge-commit {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 9px;
+    border-radius: 999px;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    background: rgba(255, 255, 255, 0.05);
+    color: #d6d3cd;
+    font-family: var(--aika-font-mono, ui-monospace, monospace);
+    font-size: 10.5px;
+    font-weight: 600;
+}
+
 /* Install Mode Card */
 .dmm-card-head {
     display: flex;
